@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FC SBC Solver (local)
 // @namespace    leo.fc.sbc
-// @version      0.9.2
+// @version      0.9.3
 // @description  Solveur de DCE local et gratuit pour la Web App EA FC Ultimate Team. Lit ton club, peut placer l'équipe, ne valide jamais.
 // @match        https://www.ea.com/*ea-sports-fc/ultimate-team/web-app/*
 // @match        https://www.ea.com/ea-sports-fc/ultimate-team/web-app/*
@@ -292,27 +292,11 @@
   }
 
   // Ouvre la recherche du marché de la Web App sur ce joueur, au prix d'achat immédiat max de l'annonce.
+  // Le conteneur de navigation affiché : onglet courant de la barre d'onglets de la Web App.
   function findGameNav() {
     try {
-      const seen = new Set();
-      const stack = [getAppMain().getRootViewController()];
-      let fallback = null;
-      while (stack.length) {
-        const v = stack.pop();
-        if (!v || seen.has(v)) continue;
-        seen.add(v);
-        if (window.UTGameFlowNavigationController && v instanceof UTGameFlowNavigationController) return v;
-        if (!fallback && v.pushViewController && v.constructor !== UTItemDetailsNavigationController) fallback = v;
-        ['getPresentedViewController', 'getCurrentViewController', 'getCurrentController', 'getSelectedViewController'].forEach((m) => {
-          try {
-            if (typeof v[m] === 'function') stack.push(v[m]());
-          } catch (e) {
-            /* ignore */
-          }
-        });
-        (v.childViewControllers || []).forEach((c) => stack.push(c));
-      }
-      return fallback;
+      const nav = getAppMain().getRootViewController().getPresentedViewController().getCurrentViewController();
+      return nav && typeof nav.pushViewController === 'function' ? nav : null;
     } catch (e) {
       return null;
     }
@@ -2070,7 +2054,7 @@
 
   // Exposé pour le débogage dans la console
   window.__lsbc = {
-    version: '0.9.2',
+    version: '0.9.3',
     state,
     knapsack,
     pickForScore,
