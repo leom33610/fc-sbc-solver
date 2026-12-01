@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FC SBC Solver (local)
 // @namespace    leo.fc.sbc
-// @version      0.9.1
+// @version      0.9.2
 // @description  Solveur de DCE local et gratuit pour la Web App EA FC Ultimate Team. Lit ton club, peut placer l'équipe, ne valide jamais.
 // @match        https://www.ea.com/*ea-sports-fc/ultimate-team/web-app/*
 // @match        https://www.ea.com/ea-sports-fc/ultimate-team/web-app/*
@@ -273,11 +273,22 @@
       .filter((l) => l.profit > 0 && l.bn <= priceFor(l.rating) * (1 - marginPct / 100))
       .sort((a, b) => b.profit - a.profit);
     // Les annonces les plus proches du plancher, pour avoir toujours quelque chose à regarder.
-    const near = mine
+    const ratio = (a, b) => a.bn / priceFor(a.rating) - b.bn / priceFor(b.rating);
+    let near = mine
       .filter((l) => !deals.includes(l))
-      .sort((a, b) => a.bn / priceFor(a.rating) - b.bn / priceFor(b.rating))
+      .sort(ratio)
       .slice(0, 10);
-    return { deals, near };
+    let nearAll = false;
+    if (!near.length && !deals.length) {
+      // Aucune annonce de la note choisie dans l'échantillon : on montre les meilleures toutes notes confondues.
+      near = listings
+        .filter((l) => l.rating >= MARKET_MIN && l.rating <= MARKET_MAX)
+        .map((l) => ({ ...l, profit: resale(l.rating) - l.bn }))
+        .sort(ratio)
+        .slice(0, 10);
+      nearAll = true;
+    }
+    return { deals, near, nearAll };
   }
 
   // Ouvre la recherche du marché de la Web App sur ce joueur, au prix d'achat immédiat max de l'annonce.
@@ -1371,7 +1382,7 @@
       const ratings =
         ratingSel.value === 'all' ? [...Array(MARKET_MAX - MARKET_MIN + 1)].map((_, i) => MARKET_MIN + i) : [Number(ratingSel.value)];
       try {
-        const { deals, near } = await findDeals(ratings, Number(margin.value) || 15, setStatus);
+        const { deals, near, nearAll } = await findDeals(ratings, Number(margin.value) || 15, setStatus);
         list.innerHTML = '';
         const fmt = (n) => n.toLocaleString('fr-FR');
         const mins = (s) => (s > 3600 ? Math.round(s / 3600) + ' h' : Math.max(1, Math.round(s / 60)) + ' min');
@@ -1414,7 +1425,19 @@
         } else {
           setStatus("Pas d'affaire sous ta décote pour le moment. Voici les annonces les moins chères par rapport au plancher.");
         }
-        if (near.length) list.append(el('div', { style: 'margin-top:6px' }, el('b', {}, 'Les plus proches du plancher')), table(near));
+        if (near.length)
+          list.append(
+            el(
+              'div',
+              { style: 'margin-top:6px' },
+              el(
+                'b',
+                {},
+                nearAll ? 'Aucune annonce de cette note vue — les plus proches du plancher, toutes notes' : 'Les plus proches du plancher',
+              ),
+            ),
+            table(near),
+          );
         list.append(
           el(
             'div',
@@ -2047,7 +2070,7 @@
 
   // Exposé pour le débogage dans la console
   window.__lsbc = {
-    version: '0.9.1',
+    version: '0.9.2',
     state,
     knapsack,
     pickForScore,
