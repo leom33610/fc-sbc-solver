@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FC SBC Solver (local)
 // @namespace    leo.fc.sbc
-// @version      0.9.0
+// @version      0.9.1
 // @description  Solveur de DCE local et gratuit pour la Web App EA FC Ultimate Team. Lit ton club, peut placer l'équipe, ne valide jamais.
 // @match        https://www.ea.com/*ea-sports-fc/ultimate-team/web-app/*
 // @match        https://www.ea.com/ea-sports-fc/ultimate-team/web-app/*
@@ -164,7 +164,7 @@
   /* ------------------------------------------------------------------ */
   /*  Prix du marché : prix plancher par note (relevé une fois par jour)  */
   /* ------------------------------------------------------------------ */
-  const PRICE_KEY = 'lsbc_prices_v1';
+  const PRICE_KEY = 'lsbc_prices_v2'; // v2 : les relevés v1 étaient faux (cache de la Web App)
   const PRICE_TTL = 12 * 3600 * 1000; // 12 h
   const MARKET_MIN = 75,
     MARKET_MAX = 88;
@@ -2047,6 +2047,7 @@
 
   // Exposé pour le débogage dans la console
   window.__lsbc = {
+    version: '0.9.1',
     state,
     knapsack,
     pickForScore,
