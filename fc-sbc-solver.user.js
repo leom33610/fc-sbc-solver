@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FC SBC Solver (local)
 // @namespace    leo.fc.sbc
-// @version      0.9.3
+// @version      0.9.4
 // @description  Solveur de DCE local et gratuit pour la Web App EA FC Ultimate Team. Lit ton club, peut placer l'équipe, ne valide jamais.
 // @match        https://www.ea.com/*ea-sports-fc/ultimate-team/web-app/*
 // @match        https://www.ea.com/ea-sports-fc/ultimate-team/web-app/*
@@ -229,16 +229,22 @@
   // Tranches de prix explorées (chaque recherche renvoie 21 annonces de toutes notes).
   const BRACKETS = [700, 1000, 1500, 2200, 3200, 5000, 8000, 13000, 20000, 32000];
 
-  async function sampleMarket(onProgress, label) {
+  async function sampleMarket(onProgress, label, maxBudget) {
     const listings = [];
-    for (let i = 0; i < BRACKETS.length; i++) {
-      onProgress && onProgress((label || 'Marché') + ' : tranche ' + (i + 1) + '/' + BRACKETS.length + '…');
-      const items = await marketSearch(BRACKETS[i]);
+    // Avec un budget, on ne fouille que les tranches utiles (moins de recherches, plus rapide).
+    let brackets = BRACKETS;
+    if (maxBudget) {
+      brackets = BRACKETS.filter((b) => b < maxBudget);
+      brackets.push(roundPrice(maxBudget));
+    }
+    for (let i = 0; i < brackets.length; i++) {
+      onProgress && onProgress((label || 'Marché') + ' : tranche ' + (i + 1) + '/' + brackets.length + '…');
+      const items = await marketSearch(brackets[i]);
       items.forEach((it) => {
         const bn = buyNow(it);
         if (bn && it.rating >= MARKET_MIN - 3) listings.push({ it, rating: it.rating, bn, left: secondsLeft(it) });
       });
-      if (i < BRACKETS.length - 1) await sleep(jitter(2500, 4000));
+      if (i < brackets.length - 1) await sleep(jitter(2500, 4000));
     }
     return listings;
   }
@@ -257,11 +263,19 @@
   const resale = (r) => Math.floor(priceFor(r) * 0.95);
 
   // Cherche des cartes affichées sous le prix plancher de leur note (achat-revente de fourrage).
-  async function findDeals(ratings, marginPct, onProgress) {
-    const listings = await sampleMarket(onProgress, "Recherche d'affaires");
-    // On en profite pour rafraîchir les prix plancher.
-    const byRating = floorsFrom(listings);
-    state.prices = { ts: Date.now(), byRating, n: listings.length };
+  async function findDeals(ratings, marginPct, onProgress, budget) {
+    const bmin = (budget && budget.min) || 0;
+    const bmax = (budget && budget.max) || 0;
+    const all = await sampleMarket(onProgress, "Recherche d'affaires", bmax);
+    // On rafraîchit les prix plancher là où on a vu des annonces (les autres notes gardent l'ancien relevé).
+    const fresh = floorsFrom(all);
+    const byRating = Object.assign({}, (state.prices && state.prices.byRating) || {});
+    const seen = new Set(all.map((l) => l.rating));
+    Object.keys(fresh).forEach((r) => {
+      if (seen.has(Number(r)) || !byRating[r]) byRating[r] = fresh[r];
+    });
+    const listings = all.filter((l) => l.bn >= bmin && (!bmax || l.bn <= bmax));
+    state.prices = { ts: Date.now(), byRating, n: all.length };
     try {
       localStorage.setItem(PRICE_KEY, JSON.stringify(state.prices));
     } catch (e) {
@@ -1357,6 +1371,8 @@
     for (let r = MARKET_MIN; r <= MARKET_MAX; r++) ratingSel.append(el('option', { value: r }, 'Note ' + r));
     ratingSel.value = 'all';
     const margin = el('input', { type: 'number', min: '0', max: '60', value: '10' });
+    const budMin = el('input', { type: 'number', min: '0', step: '100', value: '0', style: 'width:70px' });
+    const budMax = el('input', { type: 'number', min: '0', step: '500', value: '10000', style: 'width:80px' });
     const list = el('div');
     const clubBox = el('div');
 
@@ -1366,7 +1382,10 @@
       const ratings =
         ratingSel.value === 'all' ? [...Array(MARKET_MAX - MARKET_MIN + 1)].map((_, i) => MARKET_MIN + i) : [Number(ratingSel.value)];
       try {
-        const { deals, near, nearAll } = await findDeals(ratings, Number(margin.value) || 15, setStatus);
+        const { deals, near, nearAll } = await findDeals(ratings, Number(margin.value) || 0, setStatus, {
+          min: Number(budMin.value) || 0,
+          max: Number(budMax.value) || 0,
+        });
         list.innerHTML = '';
         const fmt = (n) => n.toLocaleString('fr-FR');
         const mins = (s) => (s > 3600 ? Math.round(s / 3600) + ' h' : Math.max(1, Math.round(s / 60)) + ' min');
@@ -1382,6 +1401,7 @@
               el('th', {}, 'Achat'),
               el('th', {}, 'Plancher'),
               el('th', {}, 'Gain'),
+              el('th', {}, '%'),
               el('th', {}, 'Reste'),
               el('th', {}, ''),
             ),
@@ -1394,6 +1414,7 @@
                 el('td', {}, fmt(d.bn)),
                 el('td', { class: 'mut' }, fmt(Math.round(priceFor(d.rating)))),
                 el('td', { class: d.profit > 0 ? 'ok' : 'ko' }, (d.profit > 0 ? '+' : '') + fmt(d.profit)),
+                el('td', { class: d.profit > 0 ? 'ok' : 'mut' }, Math.round((d.profit / d.bn) * 100) + ' %'),
                 el('td', { class: 'mut' }, d.left ? mins(d.left) : '?'),
                 el(
                   'td',
@@ -1479,6 +1500,7 @@
       ),
       el('div', { style: 'margin-top:6px' }, el('b', {}, 'Cartes sous le prix plancher')),
       ratingSel,
+      el('div', {}, 'Budget : ', budMin, ' à ', budMax, ' crédits'),
       el(
         'div',
         {},
@@ -2054,7 +2076,7 @@
 
   // Exposé pour le débogage dans la console
   window.__lsbc = {
-    version: '0.9.3',
+    version: '0.9.4',
     state,
     knapsack,
     pickForScore,
