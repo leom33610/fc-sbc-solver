@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FC SBC Solver (local)
 // @namespace    leo.fc.sbc
-// @version      1.0.0
+// @version      1.0.1
 // @description  Solveur de DCE local et gratuit pour la Web App EA FC Ultimate Team. Lit ton club, peut placer l'équipe, ne valide jamais.
 // @match        https://www.ea.com/*ea-sports-fc/ultimate-team/web-app/*
 // @match        https://www.ea.com/ea-sports-fc/ultimate-team/web-app/*
@@ -333,8 +333,10 @@
       .sort((a, b) => b.profit - a.profit);
     // Les annonces les plus proches du plancher, pour avoir toujours quelque chose à regarder.
     const ratio = (a, b) => a.bn / priceFor(a.rating) - b.bn / priceFor(b.rating);
+    // On ne garde que les annonces proches de l'équilibre (perte de 15 % max) : le reste n'a aucun intérêt.
+    const closeEnough = (l) => l.profit >= -0.15 * l.bn;
     let near = mine
-      .filter((l) => !deals.includes(l))
+      .filter((l) => !deals.includes(l) && closeEnough(l))
       .sort(ratio)
       .slice(0, 10);
     let nearAll = false;
@@ -343,6 +345,7 @@
       near = listings
         .filter((l) => l.rating >= MARKET_MIN && l.rating <= MARKET_MAX)
         .map((l) => ({ ...l, profit: resale(l.rating) - l.bn }))
+        .filter(closeEnough)
         .sort(ratio)
         .slice(0, 10);
       nearAll = true;
@@ -1483,7 +1486,7 @@
               el(
                 'b',
                 {},
-                nearAll ? 'Aucune annonce de cette note vue — les plus proches du plancher, toutes notes' : 'Les plus proches du plancher',
+                (nearAll ? 'Toutes notes — ' : '') + 'Pas des affaires : annonces les plus proches du plancher (à perte, pour info)',
               ),
             ),
             table(near),
