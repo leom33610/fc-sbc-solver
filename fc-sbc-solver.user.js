@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FC SBC Solver (local)
 // @namespace    leo.fc.sbc
-// @version      0.9.4
+// @version      1.0.0
 // @description  Solveur de DCE local et gratuit pour la Web App EA FC Ultimate Team. Lit ton club, peut placer l'équipe, ne valide jamais.
 // @match        https://www.ea.com/*ea-sports-fc/ultimate-team/web-app/*
 // @match        https://www.ea.com/ea-sports-fc/ultimate-team/web-app/*
@@ -209,7 +209,50 @@
 
   // Le marché de la Web App n'a pas de filtre par note : on cherche par prix max,
   // et on vide le cache avant chaque recherche (sinon la Web App renvoie la page précédente).
+  /* --- Compteur de recherches EA (fenêtre glissante d'une heure) et arrêts de sécurité --- */
+  const REQ_KEY = 'lsbc_market_requests_v1';
+  const REQ_LIMIT_KEY = 'lsbc_market_limit_v1';
+  function reqLog() {
+    try {
+      const now = Date.now();
+      return (JSON.parse(localStorage.getItem(REQ_KEY) || '[]') || []).filter((t) => now - t < 3600000);
+    } catch (e) {
+      return [];
+    }
+  }
+  function reqLimit() {
+    try {
+      return Number(localStorage.getItem(REQ_LIMIT_KEY)) || 150;
+    } catch (e) {
+      return 150;
+    }
+  }
+  function noteRequest() {
+    const log = reqLog();
+    log.push(Date.now());
+    try {
+      localStorage.setItem(REQ_KEY, JSON.stringify(log));
+    } catch (e) {
+      /* ignore */
+    }
+    window.dispatchEvent(new Event('lsbc-requests'));
+  }
+  // Codes EA qui imposent d'arrêter tout de suite.
+  const STOP_CODES = {
+    401: 'session expirée : recharge la Web App',
+    429: 'trop de requêtes : EA limite le rythme, fais une pause de 15-30 min',
+    458: 'captcha demandé : résous-le dans la Web App avant de continuer',
+    461: 'accès refusé par EA',
+    494: "marché des transferts bloqué par EA (soft ban) : arrête les recherches pour aujourd'hui",
+    512: 'trop de requêtes : EA limite le rythme, fais une pause de 15-30 min',
+    521: 'trop de requêtes : EA limite le rythme, fais une pause de 15-30 min',
+    20000: 'compte banni',
+  };
+  class MarketStop extends Error {}
+
   async function marketSearch(maxBuy) {
+    if (reqLog().length >= reqLimit())
+      throw new MarketStop('limite de ' + reqLimit() + ' recherches par heure atteinte : pause automatique pour protéger ton compte.');
     try {
       services.Item.clearTransferMarketCache();
     } catch (e) {
@@ -218,9 +261,11 @@
     const c = new UTSearchCriteriaDTO();
     c.type = SearchType.PLAYER;
     c.maxBuy = maxBuy;
+    noteRequest();
     const r = await obs(services.Item.searchTransferMarket(c, 1));
     if (r && r.success === false) {
       const code = (r.error && r.error.code) || r.status;
+      if (STOP_CODES[code]) throw new MarketStop(STOP_CODES[code] + ' (code ' + code + ').');
       throw new Error('le marché a refusé la recherche (code ' + code + '). Attends quelques minutes avant de réessayer.');
     }
     return payload(r).items || [];
@@ -1491,6 +1536,261 @@
       );
     }
 
+    /* --- Filtres enregistrés --- */
+    const FILTER_KEY = 'lsbc_trade_filters_v1';
+    const loadFilters = () => {
+      try {
+        return JSON.parse(localStorage.getItem(FILTER_KEY) || '{}') || {};
+      } catch (e) {
+        return {};
+      }
+    };
+    const filterSel = el('select', { style: 'width:auto;max-width:160px' });
+    function refreshFilters() {
+      const f = loadFilters();
+      filterSel.innerHTML = '';
+      filterSel.append(el('option', { value: '' }, '— filtres —'));
+      Object.keys(f).forEach((n) => filterSel.append(el('option', { value: n }, n)));
+    }
+    refreshFilters();
+    filterSel.addEventListener('change', () => {
+      const f = loadFilters()[filterSel.value];
+      if (!f) return;
+      ratingSel.value = f.rating;
+      budMin.value = f.min;
+      budMax.value = f.max;
+      margin.value = f.margin;
+      setStatus('Filtre « ' + filterSel.value + ' » chargé.');
+    });
+    function saveFilter() {
+      const name =
+        (budMin.value || 0) +
+        '-' +
+        (budMax.value || 0) +
+        ' · ' +
+        (ratingSel.value === 'all' ? 'toutes' : 'note ' + ratingSel.value) +
+        ' · ' +
+        margin.value +
+        '%';
+      const f = loadFilters();
+      f[name] = { rating: ratingSel.value, min: budMin.value, max: budMax.value, margin: margin.value };
+      try {
+        localStorage.setItem(FILTER_KEY, JSON.stringify(f));
+      } catch (e) {
+        /* ignore */
+      }
+      refreshFilters();
+      filterSel.value = name;
+      setStatus('Filtre enregistré : ' + name);
+    }
+    function deleteFilter() {
+      const f = loadFilters();
+      if (!filterSel.value || !f[filterSel.value]) return;
+      delete f[filterSel.value];
+      try {
+        localStorage.setItem(FILTER_KEY, JSON.stringify(f));
+      } catch (e) {
+        /* ignore */
+      }
+      refreshFilters();
+    }
+
+    /* --- Compteur de recherches --- */
+    const reqInfo = el('span', { class: 'mut' });
+    const limitInput = el('input', { type: 'number', min: '30', max: '600', step: '10', value: String(reqLimit()), style: 'width:60px' });
+    limitInput.addEventListener('change', () => {
+      try {
+        localStorage.setItem(REQ_LIMIT_KEY, String(Math.max(30, Number(limitInput.value) || 150)));
+      } catch (e) {
+        /* ignore */
+      }
+      refreshReq();
+    });
+    function refreshReq() {
+      const n = reqLog().length;
+      reqInfo.textContent = 'Recherches EA sur 1 h : ' + n + ' / ';
+      reqInfo.className = n >= reqLimit() * 0.8 ? 'ko' : 'mut';
+    }
+    refreshReq();
+    window.addEventListener('lsbc-requests', refreshReq);
+    setInterval(refreshReq, 30000);
+
+    /* --- Mode veille : une recherche toutes les 20-45 s, alerte quand une affaire apparaît --- */
+    const paceSel = el(
+      'select',
+      { style: 'width:auto' },
+      el('option', { value: 'prudent' }, 'Prudent (30-45 s)'),
+      el('option', { value: 'normal' }, 'Normal (20-30 s)'),
+    );
+    const durInput = el('input', { type: 'number', min: '5', max: '120', step: '5', value: '30', style: 'width:55px' });
+    const watchBox = el('div');
+    const watchBtn = el('button', { class: 'pri' }, '👀 Démarrer la veille');
+    const watch = { on: false, seen: new Set(), found: [], timer: null, until: 0, n: 0 };
+
+    function beep() {
+      try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        [0, 0.18].forEach((t) => {
+          const o = ctx.createOscillator();
+          const g = ctx.createGain();
+          o.frequency.value = 880;
+          g.gain.setValueAtTime(0.2, ctx.currentTime + t);
+          g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + t + 0.15);
+          o.connect(g).connect(ctx.destination);
+          o.start(ctx.currentTime + t);
+          o.stop(ctx.currentTime + t + 0.16);
+        });
+      } catch (e) {
+        /* pas de son */
+      }
+    }
+    function notify(d) {
+      try {
+        if (window.Notification && Notification.permission === 'granted')
+          new Notification('Affaire : ' + itemName(d.it) + ' (' + d.rating + ')', {
+            body: 'Achat ' + d.bn.toLocaleString('fr-FR') + ' · gain ~+' + d.profit.toLocaleString('fr-FR'),
+          });
+      } catch (e) {
+        /* ignore */
+      }
+    }
+    function renderWatch() {
+      watchBox.innerHTML = '';
+      const left = Math.max(0, Math.round((watch.until - Date.now()) / 60000));
+      watchBox.append(
+        el(
+          'div',
+          { class: 'mut' },
+          watch.on ? 'Veille active · ' + watch.n + ' recherche(s) · encore ~' + left + ' min' : 'Veille arrêtée.',
+        ),
+      );
+      if (watch.found.length) watchBox.append(dealTable(watch.found.slice(0, 15)));
+    }
+    function stopWatch(msg) {
+      watch.on = false;
+      clearTimeout(watch.timer);
+      watchBtn.textContent = '👀 Démarrer la veille';
+      if (msg) setStatus(msg);
+      renderWatch();
+    }
+    async function watchTick() {
+      if (!watch.on) return;
+      if (Date.now() > watch.until) return stopWatch('Veille terminée (durée atteinte).');
+      const bmin = Number(budMin.value) || 0;
+      const bmax = Number(budMax.value) || 0;
+      const brackets = bmax ? BRACKETS.filter((b) => b < bmax).concat([roundPrice(bmax)]) : BRACKETS;
+      const mb = brackets[watch.n % brackets.length];
+      const ratings = ratingSel.value === 'all' ? null : Number(ratingSel.value);
+      const m = Number(margin.value) || 0;
+      try {
+        const items = await marketSearch(mb);
+        watch.n++;
+        let fresh = 0;
+        items.forEach((it) => {
+          const bn = buyNow(it);
+          const r = it.rating;
+          if (!bn || r < MARKET_MIN || r > MARKET_MAX || (ratings && r !== ratings)) return;
+          if (bn < bmin || (bmax && bn > bmax)) return;
+          const profit = resale(r) - bn;
+          let tid = '';
+          try {
+            tid = String((it.getAuctionData() || {}).tradeId || it.id);
+          } catch (e) {
+            tid = String(it.id);
+          }
+          if (profit <= 0 || bn > priceFor(r) * (1 - m / 100) || watch.seen.has(tid)) return;
+          watch.seen.add(tid);
+          const d = { it, rating: r, bn, profit, left: secondsLeft(it) };
+          watch.found.unshift(d);
+          fresh++;
+          notify(d);
+        });
+        if (fresh) {
+          beep();
+          setStatus('🔔 ' + fresh + ' nouvelle(s) affaire(s) ! Clique sur 🔎 vite.');
+        }
+        renderWatch();
+      } catch (e) {
+        console.error(e);
+        return stopWatch('Veille arrêtée : ' + e.message);
+      }
+      const [a, b] = paceSel.value === 'normal' ? [20000, 30000] : [30000, 45000];
+      watch.timer = setTimeout(watchTick, jitter(a, b));
+    }
+    watchBtn.addEventListener('click', async () => {
+      if (watch.on) return stopWatch('Veille arrêtée.');
+      try {
+        if (window.Notification && Notification.permission === 'default') Notification.requestPermission();
+      } catch (e) {
+        /* ignore */
+      }
+      if (!state.prices) {
+        setStatus("Relève d'abord les prix (ou lance une recherche d'affaires) : la veille s'en sert comme référence.");
+        return;
+      }
+      watch.on = true;
+      watch.n = 0;
+      watch.until = Date.now() + (Number(durInput.value) || 30) * 60000;
+      watchBtn.textContent = '⏹ Arrêter la veille';
+      setStatus('Veille démarrée. Garde cet onglet ouvert ; une alerte sonne à chaque affaire.');
+      renderWatch();
+      watchTick();
+    });
+
+    /* --- Remettre en vente les invendus (même action que le bouton de la Web App) --- */
+    async function onRelist() {
+      try {
+        setStatus('Remise en vente des invendus…');
+        const r = await obs(services.Item.relistExpiredAuctions());
+        setStatus(
+          r && r.success === false
+            ? 'EA a refusé la remise en vente (code ' + ((r.error && r.error.code) || r.status) + ').'
+            : '✅ Invendus remis en vente à leur dernier prix.',
+        );
+      } catch (e) {
+        console.error(e);
+        setStatus('Erreur : ' + e.message);
+      }
+    }
+
+    // Tableau d'annonces réutilisable (veille)
+    function dealTable(rows) {
+      const fmt = (n) => n.toLocaleString('fr-FR');
+      const mins = (s) => (s > 3600 ? Math.round(s / 3600) + ' h' : Math.max(1, Math.round(s / 60)) + ' min');
+      return el(
+        'table',
+        {},
+        el(
+          'tr',
+          {},
+          el('th', {}, 'Joueur'),
+          el('th', {}, 'Note'),
+          el('th', {}, 'Achat'),
+          el('th', {}, 'Gain'),
+          el('th', {}, '%'),
+          el('th', {}, 'Reste'),
+          el('th', {}, ''),
+        ),
+        rows.map((d) =>
+          el(
+            'tr',
+            {},
+            el('td', {}, itemName(d.it)),
+            el('td', {}, d.rating),
+            el('td', {}, fmt(d.bn)),
+            el('td', { class: 'ok' }, '+' + fmt(d.profit)),
+            el('td', { class: 'ok' }, Math.round((d.profit / d.bn) * 100) + ' %'),
+            el('td', { class: 'mut' }, d.left ? mins(d.left) : '?'),
+            el(
+              'td',
+              {},
+              el('button', { class: 'pri', title: 'Ouvrir ce joueur dans le marché', on: { click: () => openInMarket(d) } }, '🔎'),
+            ),
+          ),
+        ),
+      );
+    }
+
     out.append(
       el(
         'div',
@@ -1499,6 +1799,14 @@
         priceInfo.cloneNode ? priceInfo2() : '',
       ),
       el('div', { style: 'margin-top:6px' }, el('b', {}, 'Cartes sous le prix plancher')),
+      el(
+        'div',
+        {},
+        filterSel,
+        ' ',
+        el('button', { on: { click: saveFilter } }, '💾 Enregistrer'),
+        el('button', { on: { click: deleteFilter } }, '🗑'),
+      ),
       ratingSel,
       el('div', {}, 'Budget : ', budMin, ' à ', budMax, ' crédits'),
       el(
@@ -1510,18 +1818,23 @@
         el('button', { class: 'pri', on: { click: onDeals } }, '🔎 Chercher des affaires'),
       ),
       list,
+      el('div', { style: 'margin-top:10px' }, el('b', {}, '👀 Mode veille')),
+      el('div', {}, paceSel, ' pendant ', durInput, ' min ', watchBtn),
+      watchBox,
+      el('div', { style: 'margin-top:6px' }, reqInfo, limitInput, el('span', { class: 'mut' }, ' max (pause auto au-delà)')),
       el(
         'div',
         { style: 'margin-top:10px' },
         el('b', {}, 'Mon club'),
         ' ',
         el('button', { on: { click: onClubValue } }, 'Ce que vaut mon club'),
+        el('button', { on: { click: onRelist } }, '♻️ Remettre en vente les invendus'),
       ),
       clubBox,
       el(
         'div',
         { class: 'mut', style: 'margin-top:8px' },
-        "Le script ne fait aucun achat ni aucune vente. Chaque recherche compte pour EA : évite d'enchaîner les scans.",
+        "Le script n'achète jamais à ta place. Il s'arrête tout seul en cas de captcha, de marché bloqué ou de limite de recherches atteinte.",
       ),
     );
     return out;
@@ -2076,7 +2389,7 @@
 
   // Exposé pour le débogage dans la console
   window.__lsbc = {
-    version: '0.9.4',
+    version: '1.0.0',
     state,
     knapsack,
     pickForScore,
