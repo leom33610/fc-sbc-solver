@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FC SBC Solver (local)
 // @namespace    leo.fc.sbc
-// @version      1.0.1
+// @version      1.1.0
 // @description  Solveur de DCE local et gratuit pour la Web App EA FC Ultimate Team. Lit ton club, peut placer l'équipe, ne valide jamais.
 // @match        https://www.ea.com/*ea-sports-fc/ultimate-team/web-app/*
 // @match        https://www.ea.com/ea-sports-fc/ultimate-team/web-app/*
@@ -331,25 +331,8 @@
     const deals = mine
       .filter((l) => l.profit > 0 && l.bn <= priceFor(l.rating) * (1 - marginPct / 100))
       .sort((a, b) => b.profit - a.profit);
-    // Les annonces les plus proches du plancher, pour avoir toujours quelque chose à regarder.
-    const ratio = (a, b) => a.bn / priceFor(a.rating) - b.bn / priceFor(b.rating);
-    // On ne garde que les annonces proches de l'équilibre (perte de 15 % max) : le reste n'a aucun intérêt.
-    const closeEnough = (l) => l.profit >= -0.15 * l.bn;
-    let near = mine
-      .filter((l) => !deals.includes(l) && closeEnough(l))
-      .sort(ratio)
-      .slice(0, 10);
-    let nearAll = false;
-    if (!near.length && !deals.length) {
-      // Aucune annonce de la note choisie dans l'échantillon : on montre les meilleures toutes notes confondues.
-      near = listings
-        .filter((l) => l.rating >= MARKET_MIN && l.rating <= MARKET_MAX)
-        .map((l) => ({ ...l, profit: resale(l.rating) - l.bn }))
-        .filter(closeEnough)
-        .sort(ratio)
-        .slice(0, 10);
-      nearAll = true;
-    }
+    const near = [];
+    const nearAll = false;
     return { deals, near, nearAll };
   }
 
@@ -1476,7 +1459,7 @@
           setStatus(deals.length + ' affaire(s) trouvée(s). Clique sur 🔎 pour ouvrir le joueur dans le marché, puis achète-le toi-même.');
           list.append(el('div', { style: 'margin-top:6px' }, el('b', {}, '✅ Affaires')), table(deals.slice(0, 20)));
         } else {
-          setStatus("Pas d'affaire sous ta décote pour le moment. Voici les annonces les moins chères par rapport au plancher.");
+          setStatus("Aucune affaire en gain pour le moment. Relance dans un moment, ou démarre la veille.");
         }
         if (near.length)
           list.append(
